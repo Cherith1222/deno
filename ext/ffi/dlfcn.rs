@@ -104,6 +104,13 @@ fn default_optional() -> bool {
   false
 }
 
+/// Bare names such as `libc.so.6` are resolved by the dynamic linker.
+/// Permission checks join relative names with cwd, which must not change
+/// that lookup after a prompt grant or a scoped `--allow-ffi`.
+fn is_bare_library_name(path: &str) -> bool {
+  !path.is_empty() && !path.contains('/') && !path.contains('\\')
+}
+
 // ForeignStatic's name and type fields are read and used by
 // serde_v8 to determine which variant a ForeignSymbol is.
 // They are not used beyond that and are thus marked with underscores.
@@ -148,19 +155,32 @@ pub fn op_ffi_load<'scope>(
   #[string] path: &str,
   #[serde] symbols: HashMap<String, ForeignSymbol>,
 ) -> Result<v8::Local<'scope, v8::Value>, DlfcnError> {
+  let requested_path = path;
   let (path, denort_helper) = {
     let mut state = state.borrow_mut();
     let permissions = state.borrow_mut::<PermissionsContainer>();
     (
-      permissions
-        .check_ffi_partial_with_path(Cow::Borrowed(Path::new(path)))?,
+      permissions.check_ffi_partial_with_path(Cow::Borrowed(Path::new(
+        requested_path,
+      )))?,
       state.try_borrow::<DenoRtNativeAddonLoaderRc>().cloned(),
     )
   };
 
+  // `--allow-ffi` is allow-all, so the permission check returns the original
+  // name and `Library::open` uses the system search path. A prompt grant or
+  // scoped allow is not allow-all, so the check returns a cwd-joined path.
+  // Keep the original bare name for loading so both paths look up the same
+  // library.
+  let load_path = if is_bare_library_name(requested_path) {
+    Cow::Borrowed(Path::new(requested_path))
+  } else {
+    path
+  };
+
   let real_path = match denort_helper {
-    Some(loader) => loader.load_and_resolve_path(&path)?,
-    None => Cow::Borrowed(path.as_ref()),
+    Some(loader) => loader.load_and_resolve_path(&load_path)?,
+    None => load_path,
   };
   let lib = Library::open(real_path.as_ref()).map_err(|e| {
     dlopen2::Error::OpeningLibraryError(std::io::Error::other(format_error(
@@ -564,6 +584,18 @@ mod tests {
     } else {
       panic!("Failed to parse ForeignFunction as expected");
     }
+  }
+
+  #[test]
+  fn bare_library_name_has_no_path_separator() {
+    assert!(super::is_bare_library_name("libc.so.6"));
+    assert!(super::is_bare_library_name("kernel32.dll"));
+    assert!(!super::is_bare_library_name("./libc.so.6"));
+    assert!(!super::is_bare_library_name("/usr/lib/libc.so.6"));
+    assert!(!super::is_bare_library_name(
+      r"C:\Windows\System32\kernel32.dll"
+    ));
+    assert!(!super::is_bare_library_name(""));
   }
 
   #[test]

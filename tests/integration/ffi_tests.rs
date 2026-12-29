@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use pretty_assertions::assert_eq;
+use test_util::TestContext;
 use test_util::deno_cmd;
 use test_util::deno_config_path;
 use test_util::ffi_tests_path;
@@ -333,4 +334,67 @@ fn ffi_callback_errors() {
     stderr,
     "Illegal unhandled exception in nonblocking callback\n".repeat(3)
   );
+}
+
+fn bare_system_library_name() -> &'static str {
+  if cfg!(windows) {
+    "kernel32.dll"
+  } else if cfg!(target_os = "macos") {
+    "libSystem.B.dylib"
+  } else {
+    "libc.so.6"
+  }
+}
+
+#[test_util::test]
+fn ffi_scoped_allow_bare_library_name() {
+  let lib_name = bare_system_library_name();
+  let output = deno_cmd()
+    .current_dir(ffi_tests_path())
+    .arg("run")
+    .arg("--config")
+    .arg(deno_config_path())
+    .arg("--no-lock")
+    .arg(format!("--allow-ffi={lib_name}"))
+    .arg("--quiet")
+    .arg("testdata/dlopen_bare_library.ts")
+    .env("NO_COLOR", "1")
+    .output()
+    .unwrap();
+  let stdout = std::str::from_utf8(&output.stdout).unwrap();
+  let stderr = std::str::from_utf8(&output.stderr).unwrap();
+  if !output.status.success() {
+    println!("stdout {stdout}");
+    println!("stderr {stderr}");
+  }
+  assert!(output.status.success());
+  assert_eq!(stdout, format!("opened {lib_name}\n"));
+}
+
+#[test_util::test]
+fn ffi_prompt_bare_library_name() {
+  let lib_name = bare_system_library_name();
+  let config = deno_config_path();
+  let config = config.to_string_lossy();
+  TestContext::default()
+    .new_command()
+    .current_dir(ffi_tests_path())
+    .args_vec([
+      "run",
+      "--config",
+      &config,
+      "--no-lock",
+      "--quiet",
+      "testdata/dlopen_bare_library.ts",
+    ])
+    .with_pty(|mut console| {
+      console.expect(format!("Deno requests ffi access to \"{lib_name}\"."));
+      console.expect(
+        "Allow? [y/n/A] (y = yes, allow; n = no, deny; A = allow all ffi permissions)",
+      );
+      console.human_delay();
+      console.write_line_raw("y");
+      console.expect(format!("Granted ffi access to \"{lib_name}\"."));
+      console.expect(format!("opened {lib_name}"));
+    });
 }

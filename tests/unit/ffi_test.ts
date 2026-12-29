@@ -7,6 +7,17 @@ import {
   assertThrows,
 } from "./test_util.ts";
 
+function bareSystemLibraryName(): string {
+  switch (Deno.build.os) {
+    case "windows":
+      return "kernel32.dll";
+    case "darwin":
+      return "libSystem.B.dylib";
+    default:
+      return "libc.so.6";
+  }
+}
+
 Deno.test({ permissions: { ffi: true } }, function dlopenInvalidArguments() {
   const filename = "/usr/lib/libc.so.6";
   assertThrows(() => {
@@ -155,5 +166,13 @@ Deno.test(
     // TODO(mmastrac): currently ignored as we do not thread callback exceptions through nonblocking pointers
     await assertRejects(async () => await fnPointer.call());
     cb.close();
+  },
+);
+
+Deno.test(
+  { permissions: { ffi: [bareSystemLibraryName()] } },
+  function dlopenBareLibraryNameWithScopedFfiPermission() {
+    const lib = Deno.dlopen(bareSystemLibraryName(), {});
+    lib.close();
   },
 );
